@@ -573,6 +573,19 @@ static long cpu_max_khz(int c) {
     return v;
 }
 // PEANUTS begin: classify thread name into placement group (shared by pinThreads and unpinThreads)
+// and switch between Sustained/Balanced (0: spreads vk-replay across Prime+Big A720 and moves bg PSO to Mid+Little)
+// and Max Performance (1: pins vk-replay to dedicated Prime X4). Includes safe non-empty fallback masks for non-1+3+2+2 SoCs.
+static _Atomic int g_thermal_profile;   // 0 = Sustained / Balanced (default), 1 = Max performance
+
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_thermalProfileSet(JNIEnv *env, jclass cls, jint mode) {
+    (void)env; (void)cls;
+    int m = mode == 1 ? 1 : 0;
+    __atomic_store_n(&g_thermal_profile, m, __ATOMIC_RELAXED);
+    setenv("PN_THERMAL_PROFILE", m ? "max" : "balanced", 1);
+    if (!m) setenv("DM_THERMAL_CAP", "1", 0);   // keep user's explicit DM_THERMAL_CAP=0 if set, else enable thermal guard in balanced mode
+    fprintf(stderr, "[nxlaunch] thermal profile: %s\n", m ? "max performance (dedicated Prime X4, aggressive clocks)" : "sustained / balanced (Prime+Big A720 spread, 16.67 ms pacing, dynamic GPU floor)");
+}
+
 static int pin_group(const char *name) {
     if (!strcmp(name, "vk-replay")) return 1;
     if (!strcmp(name, "vk-enc") || !strcmp(name, "vk-present") || !strcmp(name, "vk-comp")) return 2;
@@ -586,9 +599,11 @@ static int pin_group(const char *name) {
 // PEANUTS end
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
-    static cpu_set_t prime, big, game_pool, pso_pool, little, fast_all; static int ready;
+    static cpu_set_t prime, big, prime_big, game_pool, pso_pool, pso_bal, little, fast_all, all_online; static int ready;
     if (!ready) {
-        int n = (int)sysconf(_SC_NPROCESSORS_CONF); if (n > CPU_SETSIZE) n = CPU_SETSIZE;
+        int n = (int)sysconf(_SC_NPROCESSORS_CONF); if (n < 1) n = 1; if (n > CPU_SETSIZE) n = CPU_SETSIZE;
+        CPU_ZERO(&all_online);
+        for (int c = 0; c < n; c++) CPU_SET(c, &all_online);
         long khz[CPU_SETSIZE] = {0}, uniq[16] = {0}, top = 0; int nu = 0;
         for (int c = 0; c < n; c++) {
             khz[c] = cpu_max_khz(c);
@@ -604,39 +619,44 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
         for (int i = 0; i < nu; i++)
             for (int j = i + 1; j < nu; j++)
                 if (uniq[j] > uniq[i]) { long t = uniq[i]; uniq[i] = uniq[j]; uniq[j] = t; }
-        // PEANUTS begin: build frequency-driven cluster masks (1+3+2+2 -> 1 prime, 3 big, 2 mid/pso, 2 little)
+        // PEANUTS begin: build frequency-driven cluster masks (1+3+2+2 -> 1 prime, 3 big, 2 mid/pso, 2 little) with safe fallbacks for any 1/2/3-cluster SoC
         int has_split_mid = nu >= 3 && uniq[2] * 4 >= top * 3;
-        CPU_ZERO(&prime); CPU_ZERO(&big); CPU_ZERO(&game_pool); CPU_ZERO(&pso_pool); CPU_ZERO(&little); CPU_ZERO(&fast_all);
+        CPU_ZERO(&prime); CPU_ZERO(&big); CPU_ZERO(&prime_big); CPU_ZERO(&game_pool); CPU_ZERO(&pso_pool); CPU_ZERO(&pso_bal); CPU_ZERO(&little); CPU_ZERO(&fast_all);
         for (int c = 0; c < n; c++) {
             long k = khz[c]; if (k <= 0) continue;
             if (k * 4 >= top * 3) CPU_SET(c, &fast_all);
             if (k == uniq[0]) {
                 CPU_SET(c, &prime);
+                CPU_SET(c, &prime_big);
             } else if (k * 4 >= top * 3) {
                 CPU_SET(c, &game_pool);
                 if (has_split_mid) {
-                    if (k == uniq[1]) CPU_SET(c, &big);
-                    else CPU_SET(c, &pso_pool);
+                    if (k == uniq[1]) { CPU_SET(c, &big); CPU_SET(c, &prime_big); }
+                    else { CPU_SET(c, &pso_pool); CPU_SET(c, &pso_bal); }
                 } else {
                     CPU_SET(c, &big);
+                    CPU_SET(c, &prime_big);
                 }
             } else {
                 CPU_SET(c, &little);
+                CPU_SET(c, &pso_bal);
             }
         }
+        // Safe non-empty fallback chain for non-1+3+2+2 devices so sched_setaffinity never receives an empty cpu_set_t
+        if (!CPU_COUNT(&prime)) prime = all_online;
         if (!CPU_COUNT(&game_pool)) game_pool = prime;
         if (!CPU_COUNT(&big)) big = game_pool;
-        if (!CPU_COUNT(&pso_pool)) {
-            if (CPU_COUNT(&little)) pso_pool = little;
-            else pso_pool = game_pool;
-        }
+        if (!CPU_COUNT(&prime_big)) prime_big = prime;
+        if (!CPU_COUNT(&pso_pool)) pso_pool = CPU_COUNT(&little) ? little : game_pool;
         if (!CPU_COUNT(&little)) little = pso_pool;
-        if (!CPU_COUNT(&fast_all)) fast_all = prime;
+        if (!CPU_COUNT(&pso_bal)) pso_bal = pso_pool;
+        if (!CPU_COUNT(&fast_all)) fast_all = prime_big;
         ready = 1;
-        fprintf(stderr, "[nxlaunch] thread placement (%d clock tiers): prime=%d (%ld MHz, vk-replay), big=%d (vk-enc/present), game=%d (guest/upload), pso=%d (bg shaders), little=%d (cache/log)\n",
-                nu, CPU_COUNT(&prime), top / 1000, CPU_COUNT(&big), CPU_COUNT(&game_pool), CPU_COUNT(&pso_pool), CPU_COUNT(&little));
+        fprintf(stderr, "[nxlaunch] thread placement (%d clock tiers): prime=%d (%ld MHz), big=%d, prime_big=%d, game=%d, pso=%d (bal=%d), little=%d\n",
+                nu, CPU_COUNT(&prime), top / 1000, CPU_COUNT(&big), CPU_COUNT(&prime_big), CPU_COUNT(&game_pool), CPU_COUNT(&pso_pool), CPU_COUNT(&pso_bal), CPU_COUNT(&little));
         // PEANUTS end
     }
+    int max_mode = __atomic_load_n(&g_thermal_profile, __ATOMIC_RELAXED) == 1;
     DIR *d = opendir("/proc/self/task"); if (!d) return 0;
     int placed = 0; struct dirent *e;
     while ((e = readdir(d))) {
@@ -649,7 +669,13 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
         if (!g) continue;   // not a placed thread; looked at again next time (a thread may be renamed after it starts)
         // Checked every call, not once: the replay thread starts under the name of the game thread that made it, and Android resets every thread to all cores
         // when it moves the app between foreground and background
-        const cpu_set_t *to = g == 1 ? &prime : g == 2 ? &big : g == 3 ? &game_pool : g == 4 ? &pso_pool : g == 5 ? &little : &fast_all;
+        // In Sustained/Balanced mode (!max_mode), vk-replay spreads across prime_big (X4 + A720-Big) and background PSO threads move to pso_bal (Mid + Little)
+        const cpu_set_t *to = g == 1 ? (max_mode ? &prime : &prime_big)
+                            : g == 2 ? (max_mode ? &big : &game_pool)
+                            : g == 3 ? &game_pool
+                            : g == 4 ? (max_mode ? &pso_pool : &pso_bal)
+                            : g == 5 ? &little : &fast_all;
+        if (!CPU_COUNT(to)) to = &all_online;
         cpu_set_t cur;
         if (!sched_getaffinity(tid, sizeof cur, &cur) && CPU_EQUAL(&cur, to)) continue;
         if (!sched_setaffinity(tid, sizeof *to, to)) placed++;   // fails while a core is parked (core control at low load): the next call places it

@@ -382,6 +382,14 @@ public final class MainActivity extends Activity {
                 .value("On the controller, or the phone without one").view);
         perf.addView(new Ui.Setting(this, "🚀", "Use fast cores", null).toggle(this, Prefs.pinThreads(this), (b, on) -> Prefs.pinThreadsDefault(this, on))
                 .value("Keeps the busiest threads off the small cores").view);
+        // PEANUTS begin: Thermal profile (Sustained / Balanced vs Max performance)
+        Ui.Setting therm = new Ui.Setting(this, "🌡️", "Thermal profile", null).chevron(this);
+        therm.view.setOnClickListener(v -> new PadFocus.Builder(this).setTitle("Thermal profile")
+                .setSingleChoiceItems(Prefs.THERMAL_NAMES, Prefs.thermalProfile(this), (d, w) -> { Prefs.thermalProfileDefault(this, w); therm.value(Prefs.THERMAL_LABELS[w]); d.dismiss(); })
+                .setNegativeButton("Cancel", null).show());
+        therm.value(Prefs.THERMAL_LABELS[Prefs.thermalProfile(this)]);
+        perf.addView(therm.view);
+        // PEANUTS end
         // PEANUTS: the Xbox button label swap row is removed (owner 2026-11-26; Prefs.dropXboxSwap)
         Ui.Setting padMap = new Ui.Setting(this, "🕹️", "Button mapping", null).chevron(this);
         padMap.view.setOnClickListener(v -> PadMapUi.forDefault(this, () -> padMap.value(PadMapUi.label(this, null))));

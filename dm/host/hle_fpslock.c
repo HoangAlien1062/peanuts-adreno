@@ -714,6 +714,17 @@ int nxhost_fps_decoupled(void) {
 static void fps_limit_wait(void) {
     if (!PLAT_ANDROID) return;   // only the Android launcher sets a frame limit
     int lim = limit_raw();
+    // PEANUTS begin: in Sustained/Balanced thermal profile (PN_THERMAL_PROFILE=balanced), pace uncapped 60 fps games evenly at 16.67 ms (60 Hz)
+    // so early-finishing frames sleep in the kernel instead of running back-to-back bursts, and respect thermal cap if hot
+    if (!lim) {
+        const char *tp = getenv("PN_THERMAL_PROFILE");
+        if (tp && !strcmp(tp, "balanced")) {
+            int tgt = dm_fps_target();
+            lim = tgt > 0 && tgt <= 120 ? tgt : 60;
+            if (dm_thermal_capped() && lim > 30) lim = 30;
+        }
+    }
+    // PEANUTS end
     // PEANUTS: Preserve fixed-rate cinematics.
     int fixed = dm_fps_elapsed_step() && (__atomic_load_n((const uint32_t *)(dm_fps_state + 0x24), __ATOMIC_RELAXED) || dm_movie_playing());
     if (fixed) lim = 30;

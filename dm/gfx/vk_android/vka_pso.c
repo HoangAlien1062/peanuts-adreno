@@ -1216,6 +1216,47 @@ static int pw_memu_rec(const pwrec *r) {
     for (int s = 0; s < (r->kind == VKA_PW_CS ? 1 : 5); s++) if (r->key[s] && vka_shader_memu_key(r->key[s])) return 1;
     return 0;
 }
+// PEANUTS begin: throttle background PSO / prewarm compilation threads while the main replay thread is actively rendering frames,
+// preventing all 6 fast cores from running at 100% simultaneously and causing thermal throttling during matches
+extern uint64_t vka_frame(void) __attribute__((weak));
+extern uint64_t vka_floor_span_of(uint64_t frame) __attribute__((weak));
+extern int64_t vka_floor_period_ns(void) __attribute__((weak));
+extern int dm_thermal_now(void) __attribute__((weak));
+static int pso_thermal_balanced(void) {
+    const char *e = getenv("PN_THERMAL_PROFILE");
+    return !e || !*e || strcmp(e, "max") != 0;
+}
+static void pso_bg_throttle(int is_async_miss) {
+    static _Atomic uint64_t last_f, last_active_ns;
+    uint64_t now = now_ns(), f = vka_frame ? vka_frame() : 0;
+    if (f > 0) {
+        uint64_t pf = atomic_load_explicit(&last_f, memory_order_relaxed);
+        if (f != pf) {
+            atomic_store_explicit(&last_f, f, memory_order_relaxed);
+            atomic_store_explicit(&last_active_ns, now, memory_order_relaxed);
+        }
+    }
+    uint64_t act = atomic_load_explicit(&last_active_ns, memory_order_relaxed);
+    int in_match = act && now >= act && now - act < 150000000ull;   // frames actively rendering within last 150 ms
+    int bal = pso_thermal_balanced();
+    setpriority(PRIO_PROCESS, 0, in_match ? (bal ? 15 : 12) : 10);
+    if (!in_match) return;
+    int hot = dm_thermal_now ? dm_thermal_now() : -1;
+    int heavy_frame = 0;
+    if (f > 2 && vka_floor_span_of && vka_floor_period_ns) {
+        uint64_t sp = vka_floor_span_of(f - 1);
+        if (!sp) sp = vka_floor_span_of(f - 2);
+        int64_t per = vka_floor_period_ns();
+        if (per > 0 && sp > (uint64_t)per * 72 / 100) heavy_frame = 1;
+    }
+    if (is_async_miss) {
+        if (bal && (hot >= 1 || heavy_frame)) usleep(hot >= 2 ? 4000 : 1500);
+    } else {
+        if (bal || hot >= 1 || heavy_frame) usleep(hot >= 2 ? 12000 : bal ? 5000 : 2000);
+    }
+}
+// PEANUTS end
+
 static void *pw_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-prewarm"); vka_fp_host("vk-prewarm");
     setpriority(PRIO_PROCESS, 0, 10);   // this thread (Linux: per-thread nice), under the game's threads
@@ -1287,6 +1328,7 @@ static void *pw_main(void *a) {
         gate_leave(tok);
         if (made) atomic_fetch_add(&g_pw_made, 1); else if (!bad) atomic_fetch_add(&g_pw_had, 1);
         setpriority(PRIO_PROCESS, 0, 10);   // back under the game's threads if a waiting frame path raised it (busy_wait)
+        if (made && atomic_load(&g_pw_start_total) <= 0) pso_bg_throttle(0);   // PEANUTS: pace speculative prewarm during active gameplay
     }
     if (atomic_fetch_add(&g_pw_done, 1) + 1 == (uint32_t)g_pw_threads) {
         free(g_pw_offsets);   // PEANUTS: the last worker releases the shared list
@@ -1306,7 +1348,7 @@ static void *pw_main(void *a) {
 // took MemAvailable from 3.3 GB to 1.1-1.6 GB in Fire Emblem Fortune's Weave's opening (321 made without it); the low-memory killer then ended the game in the class showcase. DM_VK_PREWARM=<n> wins
 // PEANUTS: prepare one ordered list, then either detach or join its workers.
 static void pw_start(int wait) {
-    int def_nt = wait && vka_fast_cores() >= 6 && mem_avail_mb() >= 3072 ? 6 : 4;   // PEANUTS: use up to 6 fast cores during pre-entry prewarm when RAM is ample
+    int def_nt = wait ? (vka_fast_cores() >= 6 && mem_avail_mb() >= 3072 ? 6 : 4) : (pso_thermal_balanced() ? 2 : 4);   // PEANUTS: 6 threads for pre-entry startup, 2 in-game in Sustained/Balanced mode
     int nt = VKA_ENV("DM_VK_PREWARM", V.qcom_old ? 0 : def_nt);
     uint32_t max = (uint32_t)VKA_ENV("DM_VK_PREWARM_MAX", 8192);
     if (nt <= 0 || !g_pw_load_n || !max) { if (g_pw_load_n) VLOG("prewarm: off (%s): %u keys not made ahead", getenv("DM_VK_PREWARM") ? "DM_VK_PREWARM=0" : "default on Qualcomm's driver before 512.800; DM_VK_PREWARM=4 on", g_pw_load_n); return; }
@@ -1439,6 +1481,7 @@ static void *cw_main(void *a) {
         // the game dispatches retyped (a variant of its own) or not at all; Super Mario Odyssey's 41 take 51-103 ms each (2026-11-21)
         if (mk && stop_ms && now_ns() - tb > stop_ms * 1000000ull) { stopped = m - i - 1; break; }
         setpriority(PRIO_PROCESS, 0, 10);   // (a waiting frame path may have raised it: busy_wait)
+        if (mk) pso_bg_throttle(0);   // PEANUTS: pace background compute warm-up during active gameplay
     }
     VLOG("compute warm-up: %d of the library's %d compute shaders made ahead in %.1f s (%d already there, %d left out as long on this driver, %d not made, %d left after a "
          "build past DM_VK_CS_WARM_STOP_MS=%llu)", made, n, (now_ns() - t0) / 1e9, had, heavy, bad, stopped, (unsigned long long)stop_ms);
@@ -1476,6 +1519,7 @@ static void *as_main(void *a) {
         else gfx_build(j->g, j->len, j->sh, &j->lay, &j->k, 0, 1, j->t0);
         gate_leave(tok);
         setpriority(PRIO_PROCESS, 0, 10);   // PEANUTS: back under the game's threads if a waiting draw raised it (vka_gfx_pipeline_now)
+        pso_bg_throttle(1);   // PEANUTS: pace async compiler when frame time is near budget or phone is warm
         uint64_t t1 = now_ns(), lat = t1 - j->t0, cur = atomic_load(&g_as_lat_max_ns);
         while (lat > cur && !atomic_compare_exchange_weak(&g_as_lat_max_ns, &cur, lat)) {}
         pthread_mutex_lock(&g_as_mu);
@@ -1841,6 +1885,7 @@ static void *pf_main(void *a) {
                 if (prog_parts(&j->r)) atomic_fetch_add(&g_pf_made, 1);
                 gate_leave(tok);
                 atomic_fetch_add(&g_pf_ns, now_ns() - t0);
+                pso_bg_throttle(0);   // PEANUTS: pace background shader-part prefetch during active gameplay
                 if (atomic_load(&g_learn_done) == at) atomic_store(&g_learn_done, (uint32_t)at + 1);   // (in order: this thread is the only one that adds)
                 pthread_mutex_lock(&g_pf_mu); int idle = !g_pf_head; pthread_mutex_unlock(&g_pf_mu);
                 if (idle) atomic_store(&g_pcl_due, 1);   // caught up: what it compiled is saved at the next save (vka_pso_save)
@@ -2111,6 +2156,7 @@ static void *cq_main(void *a) {
         uint64_t t0 = now_ns();
         cs_build(j->g, j->sh[5], &j->lay, j->um | j->sm ? vka_shader_img_module(j->sh[5], j->um, j->sm) : vka_shader_cs_module(j->sh[5]), j->um, j->sm, 0, 1);
         setpriority(PRIO_PROCESS, 0, 10);
+        pso_bg_throttle(1);   // PEANUTS: pace compute lane during active gameplay when warm
         uint64_t t1 = now_ns(), lat = t1 - j->t0, cur = atomic_load(&g_as_lat_max_ns);
         while (lat > cur && !atomic_compare_exchange_weak(&g_as_lat_max_ns, &cur, lat)) {}
         atomic_fetch_add(&g_as_ns, t1 - t0); atomic_fetch_add(&g_as_made, 1); atomic_fetch_sub(&g_as_depth, 1);

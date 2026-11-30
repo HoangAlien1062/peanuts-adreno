@@ -740,7 +740,16 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // PEANUTS: and a game that starts at its default limit (FrameRateCaps.defaultLimit), which its profile's own limit (none for opt-in present pacing) is not
             if (Prefs.chosenFpsCap(this, id) || FrameRateCaps.ownedBefore(prof)) { int pace = Prefs.paceCap(this, id); env.add("DM_FPS_LIMIT=" + limitRate(pace)); }   // PEANUTS: limitRate, at most the display's highest rate
         } else if (cap >= 0) env.add("DM_FPS_TARGET=" + cap);
-        if (prof != null && prof.thermalCap) env.add("DM_THERMAL_CAP=1");   // PEANUTS: thermal_cap: rates above 30 hold 30 while the phone is hot (opt-in; an env.txt DM_THERMAL_CAP=0 comes later and wins)
+        // PEANUTS begin: apply Thermal profile (Sustained/Balanced enables thermal guard, 600 us spin-poll cutoff, and dynamic GPU/CPU pacing)
+        int thermalProf = Prefs.thermalProfile(this);
+        env.add("PN_THERMAL_PROFILE=" + (thermalProf == Prefs.THERMAL_MAX ? "max" : "balanced"));
+        if (thermalProf == Prefs.THERMAL_BALANCED) {
+            env.add("DM_THERMAL_CAP=1");
+            env.add("DM_SPIN_POLL=600");
+        } else if (prof != null && prof.thermalCap) {
+            env.add("DM_THERMAL_CAP=1");   // PEANUTS: thermal_cap: rates above 30 hold 30 while the phone is hot (opt-in; an env.txt DM_THERMAL_CAP=0 comes later and wins)
+        }
+        // PEANUTS end
         if (Prefs.steps(id) && Prefs.hold60(this, id)) env.add("DM_FPS_HOLD60=1");   // Hold 60 fps: one step a frame at the cap of 60 (the in-game panel changes it live)
         String gpuNote = GpuDriver.env(this, id, env);   // the game's GPU driver, else the main screen's (DM_VK_DRIVER)
         dev.peanuts.overlay.Hud.driver(GpuDriver.selected(this, id) != null ? GpuDriver.selected(this, id).label() : Readiness.driverWord(Prefs.facts(this, Recommend.SYSTEM)));   // PEANUTS: the overlay's DRV row
@@ -1094,6 +1103,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             String resNote = resPresets.isEmpty() ? null   // the choice in force, for the log: which preset (or Advanced), and the window and scene it gave
                     : "[nxlaunch] resolution " + Prefs.resolutionChoice(this, id) + (Prefs.resPreset(this, id).isEmpty() ? " (nothing chosen: the earlier settings' match or the default)" : "")
                     + ": window " + Prefs.startWindow(this, id) + ", scene " + (sceneName.isEmpty() ? "the game's own palette" : sceneName);
+            try { Native.thermalProfileSet(Prefs.thermalProfile(this)); } catch (UnsatisfiedLinkError ignored) {}   // PEANUTS: sync live thermal profile before pinning threads
             pinStart();   // Use fast cores (Game settings, Settings)
             skipStart();
             // DM_TEST_CRASH (a test crash, ExitWatch): the test app only

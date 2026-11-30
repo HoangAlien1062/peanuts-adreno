@@ -57,6 +57,16 @@ final class Prefs {
     static void pinThreadsDefault(Context c, boolean on) { of(c).edit().putBoolean("pin_threads", on).commit(); }
     static boolean pinThreads(Context c, String titleId) { return of(c).getBoolean(gameKey("pin_threads", titleId), pinThreads(c)); }
     static void pinThreads(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("pin_threads", titleId), on).commit(); }
+    // PEANUTS begin: Thermal profile (0 = Sustained / Balanced, 1 = Max performance)
+    static final int THERMAL_BALANCED = 0, THERMAL_MAX = 1;
+    static final String[] THERMAL_NAMES = {
+            "Sustained (cooler, steady 60/30 fps over long play)",
+            "Max performance (peak X4 & GPU clocks)"
+    };
+    static final String[] THERMAL_LABELS = {"Sustained", "Max performance"};
+    static int thermalProfile(Context c) { int v = of(c).getInt("thermal_profile", THERMAL_BALANCED); return v == THERMAL_MAX ? THERMAL_MAX : THERMAL_BALANCED; }
+    static void thermalProfileDefault(Context c, int mode) { of(c).edit().putInt("thermal_profile", mode == THERMAL_MAX ? THERMAL_MAX : THERMAL_BALANCED).commit(); }
+    // PEANUTS end
     // PEANUTS begin: Xbox button label swap removed (owner 2026-11-26). Peanuts' Button mapping already maps face buttons by label (PEANUTS_PAD_MAP), which wins
     // over the swap's A/B, and its label redraw (DM_XBOX_LABELS) then drew the prompts wrong; DM_XBOX_LABELS / DM_PAD_LABELLED stay as Advanced switches. Once, at the
     // launcher's start: a saved "swap buttons A/B" (2) whose mapping is empty becomes that mapping's A/B, then every xbox_buttons key is dropped

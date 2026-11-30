@@ -1312,8 +1312,14 @@ static void floor_set_(int s, int tail, int again) {   // again: send it even if
 // every such submission handed over has completed. A submission is counted when its span op is posted (vka_floor_tail_add) and the count is given back by that op on
 // completion, so the two always pair: before 2026-11-03 every completed submission with draws took one off, also those committed before a live switch to mode 2 or whose
 // end failed, and the floor could drop with a counted submission still on the GPU
-static int floor_mode(void) { return V.perf_hint || g_kg_n ? VKA_ENV("DM_VK_GPU_FLOOR_AUTO", 0) : -1; }
-static int floor_top(void) { int s = VKA_ENV("DM_VK_GPU_FLOOR", 100); return s < 0 ? 0 : s > 100 ? 100 : s; }
+// PEANUTS begin: in Sustained/Balanced thermal profile (default), use adaptive GPU floor (mode 1) and moderate ceiling unless explicitly overridden
+static int vka_thermal_balanced(void) {
+    const char *e = getenv("PN_THERMAL_PROFILE");
+    return !e || !*e || strcmp(e, "max") != 0;
+}
+static int floor_mode(void) { return V.perf_hint || g_kg_n ? VKA_ENV("DM_VK_GPU_FLOOR_AUTO", vka_thermal_balanced() ? 1 : 0) : -1; }
+static int floor_top(void) { int s = VKA_ENV("DM_VK_GPU_FLOOR", vka_thermal_balanced() && !g_kg_host ? 75 : 100); return s < 0 ? 0 : s > 100 ? 100 : s; }
+// PEANUTS end
 // The floor without VK_QCOM_queue_perf_hint and without the KGSL constraint above (a driver that is not on KGSL, or DM_VK_GPU_FLOOR_KGSL=0): the ADPF session (vka_perf.c) reports each frame's span (recording start to the GPU end of
 // its last submission) with its GPU time against the shortest period, so the system raises the clocks the frame's work runs on when the frame takes longer than the period
 // the game could run at. Before 2026-11-05 there was no floor at all there: on Turnip DKB stayed at 20 fps with 33-36 ms of GPU time a frame, as the system driver did with
@@ -1328,7 +1334,7 @@ void vka_floor_done(int counted) {     // the completion thread, that submission
 }
 void vka_gpu_floor(void) {
     int mode = floor_mode(); if (mode < 0 || mode == 2) return;
-    int s = VKA_ENV("DM_VK_GPU_FLOOR", 100); if (s < 0) s = 0; if (s > 100) s = 100;
+    int s = floor_top();   // PEANUTS: respects thermal profile ceiling when DM_VK_GPU_FLOOR is unset
     uint64_t vka_frame(void);
     uint64_t f = vka_frame();
     if (mode == 1) s = floor_auto(s, f);

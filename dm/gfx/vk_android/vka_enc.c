@@ -67,17 +67,25 @@ static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC
 // How long either thread waits with WFE before the futex (DM_VK_ENC_SPIN). The clock is read at every wake, not every so many wakes: with nothing stored to the line, WFE
 // returns only at the kernel's event stream tick (10 kHz), so a count of wakes is a count of 100 us ticks. A thread on WFE still runs: it counts as CPU time, keeps its core
 // out of idle and looks busy to the frequency governor
-static _Atomic uint64_t g_spin_ns = 120000;   // PEANUTS: 120 us default lowers idle WFE heat on A720 while covering inter-call gaps
-static inline int spin_over(uint64_t t0) { return mono_ns() - t0 >= atomic_load_explicit(&g_spin_ns, memory_order_relaxed); }   // checked before each wait: 0 goes straight to the futex
+// PEANUTS: default 0 in Sustained/Balanced mode (4 fast yield instructions then OS futex sleep) and 15 us in Max Performance mode, preventing WFE from pinning Cortex-X4/A720 at max clock
+static _Atomic uint64_t g_spin_ns = 0;
+static inline int spin_over(uint64_t t0) { uint64_t lim = atomic_load_explicit(&g_spin_ns, memory_order_relaxed); return !lim || mono_ns() - t0 >= lim; }   // checked before each wait: 0 goes straight to the futex
 
-// The producer waits until the consumer's tail reaches at least `want` (spinning a little, then on the futex)
+// The producer waits until the consumer's tail reaches at least `want` (a brief yield check, then on the futex)
 static inline void flush_pub(void);
 static void wait_tail(uint64_t want) {
     flush_pub();   // what it waits for must be handed over
-    for (uint64_t t0_ = mono_ns();;) {   // the encoder is usually close behind: wait on its tail for a short while
-        uint64_t t = atomic_load_explicit(&g_tail, memory_order_acquire); if (t >= want) return;
-        if (spin_over(t0_)) break;
-        wait_change(&g_tail, t);
+    for (int y = 0; y < 4; y++) {
+        if (atomic_load_explicit(&g_tail, memory_order_acquire) >= want) return;
+        __asm__ volatile("yield" ::: "memory");
+    }
+    if (atomic_load_explicit(&g_spin_ns, memory_order_relaxed) > 0) {
+        int spins = 0;
+        for (uint64_t t0_ = mono_ns(); spins < 8; spins++) {
+            uint64_t t = atomic_load_explicit(&g_tail, memory_order_acquire); if (t >= want) return;
+            if (spin_over(t0_)) break;
+            wait_change(&g_tail, t);
+        }
     }
     g_n_waits++; uint64_t t0 = mono_ns();
     // An event count: the sequence is read before the flag is set, so an encoder that sees the flag (and a tail at or past want) bumps it after that read and the futex
@@ -450,11 +458,19 @@ static void *enc_main(void *arg) {
     for (;;) {
         uint64_t h = atomic_load_explicit(&g_head, memory_order_acquire);
         if (t == h) {
-            // Empty: spin while the replay thread is recording (its next call comes within microseconds), then sleep until a call comes
-            for (uint64_t t0 = mono_ns();;) {
-                h = atomic_load_explicit(&g_head, memory_order_acquire); if (h != t) break;
-                if (spin_over(t0)) break;
-                wait_change(&g_head, t);
+            // PEANUTS: brief hardware yield check first, then bounded spin only if enabled, then immediate OS futex sleep so idle encoder never cooks A720 cores
+            for (int y = 0; y < 4; y++) {
+                h = atomic_load_explicit(&g_head, memory_order_acquire);
+                if (h != t) break;
+                __asm__ volatile("yield" ::: "memory");
+            }
+            if (h == t && atomic_load_explicit(&g_spin_ns, memory_order_relaxed) > 0) {
+                int spins = 0;
+                for (uint64_t t0 = mono_ns(); spins < 8; spins++) {
+                    h = atomic_load_explicit(&g_head, memory_order_acquire); if (h != t) break;
+                    if (spin_over(t0)) break;
+                    wait_change(&g_head, t);
+                }
             }
             if (h == t) {
                 uint32_t s = atomic_load(&g_cseq);   // (an event count, as wait_tail's)
@@ -513,8 +529,10 @@ void vka_enc_start(VkCommandBuffer cb) {
     vka_enc_sync();
     extern int vka_gp_active;
     if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up()) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
-    { int bt = VKA_ENV("DM_VK_ENC_BATCH", 2048); g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }   // live: from this submission (PEANUTS: 2048 default)
-    { int us = VKA_ENV("DM_VK_ENC_SPIN", 120); atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission (PEANUTS: 120 us default)
+    const char *tp = getenv("PN_THERMAL_PROFILE");
+    int bal = !tp || !*tp || strcmp(tp, "max") != 0;   // PEANUTS: Sustained/Balanced uses 4 KB batch and 0 us spin (futex sleep) to eliminate CPU spin heat
+    { int bt = VKA_ENV("DM_VK_ENC_BATCH", bal ? 4096 : 2048); g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }   // live: from this submission
+    { int us = VKA_ENV("DM_VK_ENC_SPIN", bal ? 0 : 15); atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
     { int tb = VKA_ENV("DM_VK_ENC_TAIL", 16384); atomic_store_explicit(&g_tail_every, tb <= 0 ? 0 : tb > (1 << 20) ? (1u << 20) : (uint32_t)tb, memory_order_relaxed); }   // live: from this submission
     atomic_store(&g_ecb, cb);
 }

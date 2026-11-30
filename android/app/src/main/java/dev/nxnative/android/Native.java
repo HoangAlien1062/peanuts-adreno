@@ -160,6 +160,8 @@ final class Native {
     static native int pinThreads();
     /** The placement of pinThreads undone: those threads get every core again (nxlaunch.c) */   // PEANUTS: thread placement undone in top-app (0.1.8)
     static native int unpinThreads();
+    /** PEANUTS: sets the active thermal profile live (0 = Sustained / Balanced, 1 = Max performance; nxlaunch.c) */
+    static native void thermalProfileSet(int mode);
     /** The frame limit while the game runs (games whose speed follows the measured rate: Prefs.paced); 0 = none */
     static native void fpsLimitSet(int fps);
     /** Full game speed at low frame rates while the game runs (games whose profile has fps_decouple sead: Prefs.paced; hle_fpslock.c nxhost_fps_decouple_set) */

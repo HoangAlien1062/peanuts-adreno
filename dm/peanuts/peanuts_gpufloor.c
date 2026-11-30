@@ -49,6 +49,18 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_state;   // 0 not set up, 1 ready, -1 off (switched off, or set-up failed)
 static int g_fd = -1; static unsigned g_ctx, g_buf_id; static uint64_t g_buf_va; static uint64_t g_last_ns, g_beats, g_fail;
 
+// PEANUTS begin: dynamic frame-time-aware GPU floor beat so Adreno 750 is not locked at 903 MHz max clock when frames finish early
+extern uint64_t vka_frame(void) __attribute__((weak));
+extern uint64_t vka_floor_span_of(uint64_t frame) __attribute__((weak));
+extern int64_t vka_floor_period_ns(void) __attribute__((weak));
+extern int dm_thermal_now(void) __attribute__((weak));
+
+static int is_balanced_profile(void) {
+    const char *e = getenv("PN_THERMAL_PROFILE");
+    return !e || !*e || strcmp(e, "max") != 0;
+}
+// PEANUTS end
+
 static int setup(void) {
     if (!env_int("PN_GPU_FLOOR_BEAT", 1)) { PLOG("GPU clock floor beat: off (PN_GPU_FLOOR_BEAT=0)"); return -1; }
     g_fd = open("/dev/kgsl-3d0", O_RDWR | O_CLOEXEC);
@@ -68,8 +80,8 @@ static int setup(void) {
     unsigned lv = PN_PWR_MAX; struct pn_kgsl_device_constraint dc = {PN_CONSTRAINT_PWRLEVEL, g_ctx, &lv, sizeof lv}; struct pn_kgsl_setprop sp = {PN_PROP_PWR_CONSTRAINT, &dc, sizeof dc};
     r = ioc(g_fd, PN_KGSL_SETPROPERTY, &sp);
     if (r) { PLOG("GPU clock floor beat: the constraint was refused (%d): off", r); goto fail; }
-    PLOG("GPU clock floor beat: kernel context %u with KGSL_CONTEXT_PWR_CONSTRAINT, highest clock; one CP_NOP per replayed submission, at most every %d ms (PN_GPU_FLOOR_BEAT=0: off)",
-         g_ctx, env_int("PN_GPU_FLOOR_BEAT_MS", 6));
+    PLOG("GPU clock floor beat: kernel context %u with KGSL_CONTEXT_PWR_CONSTRAINT, dynamic frame-time governor (at most every %d ms; PN_GPU_FLOOR_BEAT=0: off)",
+         g_ctx, env_int("PN_GPU_FLOOR_BEAT_MS", 14));
     return 1;
 fail:
     close(g_fd); g_fd = -1;   // (closing the descriptor destroys its context and frees its memory)
@@ -79,17 +91,55 @@ fail:
 // vka_dev.c vka_gpu_floor, at each replayed submission's start, on kernels that take only the "highest" constraint: pct is DM_VK_GPU_FLOOR's level (0: no floor)
 void peanuts_gpu_floor_beat(int pct) {
     if (pct <= 0 || g_state < 0) return;
-    static int cfg_on = 1, cfg_ms = 6; static uint64_t cfg_at;
+    static int cfg_on = 1, cfg_ms = 14, cfg_dyn = 1, cfg_hi_pct = 78, cfg_lo_pct = 62, cfg_bal = 1;
+    static uint64_t cfg_at, boost_until_f;
+    static int boosting;
     uint64_t now = mono_ns();
     // Refresh live env switches at most every 250 ms instead of calling getenv/atoi on every submission
     if (!cfg_at || now - cfg_at >= 250000000ull) {
         cfg_on = env_int("PN_GPU_FLOOR_BEAT", 1);
-        int ms = env_int("PN_GPU_FLOOR_BEAT_MS", 6);
-        cfg_ms = ms < 1 ? 1 : ms > 60 ? 60 : ms;
+        cfg_bal = is_balanced_profile();
+        int ms = env_int("PN_GPU_FLOOR_BEAT_MS", cfg_bal ? 16 : 12);
+        cfg_ms = ms < 4 ? 4 : ms > 60 ? 60 : ms;
+        cfg_dyn = env_int("PN_GPU_FLOOR_DYNAMIC", 1);
+        int hi = env_int("PN_GPU_FLOOR_HIGH_PCT", cfg_bal ? 78 : 68);
+        int lo = env_int("PN_GPU_FLOOR_LOW_PCT", cfg_bal ? 62 : 52);
+        cfg_hi_pct = hi < 40 ? 40 : hi > 98 ? 98 : hi;
+        cfg_lo_pct = lo < 25 ? 25 : lo >= cfg_hi_pct ? cfg_hi_pct - 10 : lo;
         cfg_at = now;
     }
     if (!cfg_on) return;
     if (g_state && now - g_last_ns < (uint64_t)cfg_ms * 1000000ull) return;
+    // PEANUTS begin: dynamic frame-time gate — only boost KGSL to highest clock when frame span approaches budget (> ~13 ms at 60 FPS),
+    // and release immediately when frames finish early or when the device is already hot in Sustained/Balanced mode
+    if (cfg_dyn && vka_frame && vka_floor_span_of && vka_floor_period_ns) {
+        if (cfg_bal && dm_thermal_now && dm_thermal_now() >= 2) {
+            boosting = 0;
+            return;   // device is hot (serious/severe): let KGSL DCVS manage clocks to prevent thermal cliff
+        }
+        uint64_t f = vka_frame();
+        int64_t per_ns = vka_floor_period_ns();
+        if (per_ns < 8333333) per_ns = 16666667;
+        uint64_t max_span = 0; int got = 0;
+        for (uint64_t k = 1; k <= 4 && k < f; k++) {
+            uint64_t sp = vka_floor_span_of(f - k);
+            if (sp > 0) { if (sp > max_span) max_span = sp; got++; if (got >= 2) break; }
+        }
+        if (got > 0) {
+            uint64_t hi_ns = (uint64_t)per_ns * (uint64_t)cfg_hi_pct / 100ull;   // 78% of 16.67 ms = 13.0 ms
+            uint64_t lo_ns = (uint64_t)per_ns * (uint64_t)cfg_lo_pct / 100ull;   // 62% of 16.67 ms = 10.3 ms
+            if (max_span >= hi_ns) {
+                boosting = 1;
+                boost_until_f = f + (cfg_bal ? 6 : 15);   // hold only for a short burst of frames, then re-evaluate
+            } else if (max_span <= lo_ns && f >= boost_until_f) {
+                boosting = 0;
+            }
+            if (!boosting) return;   // frame finished early: let Adreno clock down and cool between frames
+        } else if (cfg_bal) {
+            return;   // no heavy span measured yet in balanced mode: leave natural governor in control
+        }
+    }
+    // PEANUTS end
     pthread_mutex_lock(&g_mu);
     if (!g_state) g_state = setup();
     if (g_state > 0) {

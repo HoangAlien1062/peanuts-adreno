@@ -481,6 +481,27 @@ final class SidePanel extends FrameLayout {
             box.addView(hold);
         }
         fpsNow = note("");
+        // PEANUTS begin: live Thermal profile selector in Quick menu -> Performance
+        head("Thermal profile");
+        RadioGroup tpGroup = new RadioGroup(act);
+        for (int k = 0; k < Prefs.THERMAL_LABELS.length; k++) {
+            RadioButton b = new RadioButton(act);
+            b.setId(3850 + k);
+            b.setText(Prefs.THERMAL_NAMES[k]);
+            tpGroup.addView(b);
+        }
+        tpGroup.check(3850 + Prefs.thermalProfile(act));
+        tpGroup.setOnCheckedChangeListener((gr, id) -> {
+            int m = id - 3850;
+            Prefs.thermalProfileDefault(act, m);
+            try {
+                Native.thermalProfileSet(m);
+                if (Prefs.pinThreads(act, game())) Native.pinThreads();
+            } catch (UnsatisfiedLinkError ignored) {}
+            restyle(id);
+        });
+        box.addView(tpGroup);
+        // PEANUTS end
         boolean simple = Prefs.simpleRes(act, game());   // a game with Resolution presets, tester rows off: no Upscaler or Dynamic resolution here (Settings › Help › Tester settings)
         if (!simple && (Prefs.dlssGame(game()) || GameUpscaler.shown(act, game()))) {   // right under the frame rate cap: the Upscaler (the game's own upscaler and the window's scaling to the screen), for games whose network it replaces; for a game on the DLSS stand-in (no network to replace), the stand-in's modes with Motion clarity / sharpness
             GameUpscaler.rows(act, game(), box);
