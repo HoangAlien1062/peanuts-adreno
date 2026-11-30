@@ -1,0 +1,148 @@
+# Builds a debug-signed Peanuts Native APK (arm64-v8a, generic host + on-device packer)
+# that installs directly on Android devices without keystore setup, while still compiling
+# all native C/C++ libraries (.so) in Release mode (-PnxNativeRelease=true) for maximum
+# runtime performance.
+name: Build Debug APK (Release Native)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  NDK_VERSION: '28.2.13676358'
+  CMAKE_VERSION: '3.22.1'
+  ANDROID_COMPILE_SDK: '36'
+  ANDROID_BUILD_TOOLS: '36.0.0'
+  # Keep stage outside $HOME: android/ondevice/build.sh verifies no built .so embeds $HOME.
+  ONDEVICE_WORK: /tmp/ondevice-stage
+
+jobs:
+  build-apk:
+    name: Build Peanuts Native APK (arm64-v8a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: .github/requirements/lint.txt
+
+      - name: Install Python build dependency (fonttools for nintendo_ext.ttf)
+        run: python -m pip install fonttools==4.67.0
+
+      - name: Set up .NET 10 SDK (for NativeAOT shader translator)
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install Linux build tools (zsh, ninja, perl/shasum)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zsh ninja-build perl
+          command -v zsh ninja shasum python3 dotnet
+
+      - name: Set up Android SDK, NDK and CMake
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "ndk;${NDK_VERSION}" \
+            "cmake;${CMAKE_VERSION}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Cache on-device packer stage
+        id: cache-stage
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ONDEVICE_WORK }}/stage
+          key: ondevice-stage-v1-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ hashFiles('peanuts/scripts/ondevice-stage.sh', 'android/ondevice/**', 'dm/peanuts/pack_worker/**', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/gfx/tools/dmsh_xlate/**', 'dm/gfx/tools/xlate_tree.py', 'dm/gfx/tools/cra_unscramble.c', 'dm/third_party/zstd-zbic/**', 'dm/third_party/ryujinx/src/**/*.cs', 'dm/third_party/ryujinx/src/**/*.csproj') }}
+
+      - name: Cache NuGet packages (.NET NativeAOT)
+        if: steps.cache-stage.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-v1-${{ runner.os }}-${{ hashFiles('dm/gfx/tools/dmsh_xlate_android/*.csproj', 'dm/third_party/ryujinx/src/**/*.csproj') }}
+          restore-keys: |
+            nuget-v1-${{ runner.os }}-
+
+      - name: Cache Gradle caches and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-v1-${{ runner.os }}-${{ hashFiles('android/app/gradle/wrapper/gradle-wrapper.properties', 'android/app/build.gradle') }}
+          restore-keys: |
+            gradle-v1-${{ runner.os }}-
+
+      - name: Build on-device packer stage (Python 3.14, Capstone, LZ4, ZBIC, CRA, SPIRV-Tools, NativeAOT translator)
+        if: steps.cache-stage.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$ONDEVICE_WORK"
+          zsh peanuts/scripts/ondevice-stage.sh "$ONDEVICE_WORK" all
+
+      - name: Build Debug APK with Release native (.so) libraries
+        working-directory: android/app
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug \
+            --no-daemon \
+            --stacktrace \
+            -PnxApp=peanuts \
+            -PnxLabel="Peanuts Native" \
+            -PnxGenericHost=true \
+            -PnxNativeRelease=true \
+            -PnxPackStage="${ONDEVICE_WORK}/stage"
+
+      - name: Verify Release CMake mode and packaged native libraries
+        run: |
+          echo "=== CMake build type check ==="
+          grep -R "CMAKE_BUILD_TYPE:" android/app/.cxx || true
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          echo "=== APK size ==="
+          ls -lh "$APK"
+          echo "=== Packaged arm64-v8a libraries ==="
+          unzip -l "$APK" | grep -E "lib/arm64-v8a/|assets/pack/|assets/fonts/nintendo_ext\.ttf"
+          SHORT_SHA="$(git rev-parse --short=8 HEAD 2>/dev/null || echo 'local')"
+          mkdir -p "$RUNNER_TEMP/apk"
+          cp "$APK" "$RUNNER_TEMP/apk/peanuts-native-debug-arm64-${SHORT_SHA}.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: peanuts-native-debug-arm64
+          path: ${{ runner.temp }}/apk/*.apk
+          if-no-files-found: error
+          retention-days: 14

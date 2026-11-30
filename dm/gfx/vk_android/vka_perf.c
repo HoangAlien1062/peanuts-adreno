@@ -82,6 +82,30 @@ static void session_update(void) {   // g_mu held
     if (!g_s) { static int n; if (n++ < 2) VRED("ADPF session of %d threads not made", g_nt); }
     else VLOG("ADPF session%s: %d threads, target %.2f ms", pipe ? " (graphics pipeline)" : "", g_nt, g_target / 1e6);
 }
+// PEANUTS begin: count big+mid CPU cores (>= 75% of top cpuinfo_max_freq) once for scaling prewarm, startup shader prep, and texture upload pools
+int vka_fast_cores(void) {
+    static _Atomic int cached;
+    int v = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (v > 0) return v;
+    int n = (int)sysconf(_SC_NPROCESSORS_CONF);
+    if (n < 1) n = 1;
+    if (n > 64) n = 64;
+    long khz[64] = {0}, top = 0;
+    for (int c = 0; c < n; c++) {
+        char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
+        FILE *f = fopen(p, "r");
+        if (f) { if (fscanf(f, "%ld", &khz[c]) != 1) khz[c] = 0; fclose(f); }
+        if (khz[c] > top) top = khz[c];
+    }
+    int fast = 0;
+    if (top > 0) { for (int c = 0; c < n; c++) if (khz[c] * 4 >= top * 3) fast++; }
+    else fast = n > 2 ? n - 2 : 1;
+    if (fast < 1) fast = 1;
+    atomic_store_explicit(&cached, fast, memory_order_relaxed);
+    return fast;
+}
+// PEANUTS end
+
 // The calling thread takes part in frames: into the session (once)
 void vka_perf_thread(int nice) {
     static __thread int in;

@@ -558,31 +558,84 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_rumbleRoute(JNIEnv *env,
     (void)env; (void)cls; if (nxhost_rumble_route) nxhost_rumble_route(player, on);
 }
 
-// ---- Thread placement (Native.pinThreads, every few seconds while the game runs): the replay thread (vk-replay, the most work a frame: 9-18 ms in DKB) gets the
-// fastest cores to itself, and the command encoder (vk-enc: 5-8 ms of work, the rest spinning for the next call, which only heats the core it is on) and the game's own
-// threads (named "0x<id> ...") go to the cores at 75 % of the top clock or more, so none of them runs on the small cores; without such cores they share the fastest. The clusters are the cores' top clocks (cpuinfo_max_freq). Android may reset a thread to all cores,
-// and each call places the ones not where they belong. Returns the number placed by this call ----
+// ---- Thread placement (Native.pinThreads, every few seconds while the game runs): PEANUTS: 4-tier frequency-cluster placement (automatically maps 1+3+2+2 such as
+// 1x Cortex-X4 + 3x A720-Big + 2x A720-Mid + 2x A520, and degrades cleanly on 3-cluster or 2-cluster SoCs).
+//   prime    (top clock):               vk-replay (frame-critical replay thread)
+//   big      (2nd clock tier, >= 75%):  vk-enc, vk-present, vk-comp (keeps vk-enc WFE spin off prime)
+//   game     (all non-prime >= 75%):    guest threads ("0x..."), vk-upload
+//   pso      (lowest >= 75% tier):      background PSO/shader compilers (vk-psoasync, vk-cslane, vk-prewarm, vk-cswarm, vk-psopt, vk-psopre) — isolated from prime/big
+//   fast_all (all >= 75%):              startup pre-entry shader prep (vk-psoprep*)
+//   little   (< 75% top clock):         vk-pcache, nxlog
+// Android may reset a thread to all cores, and each call places the ones not where they belong. Returns the number placed by this call ----
 static long cpu_max_khz(int c) {
     char path[96]; snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
     FILE *f = fopen(path, "r"); long v = 0; if (f) { if (fscanf(f, "%ld", &v) != 1) v = 0; fclose(f); }
     return v;
 }
+// PEANUTS begin: classify thread name into placement group (shared by pinThreads and unpinThreads)
+static int pin_group(const char *name) {
+    if (!strcmp(name, "vk-replay")) return 1;
+    if (!strcmp(name, "vk-enc") || !strcmp(name, "vk-present") || !strcmp(name, "vk-comp")) return 2;
+    if (!strncmp(name, "0x", 2) || !strcmp(name, "vk-upload")) return 3;
+    if (!strcmp(name, "vk-psoasync") || !strcmp(name, "vk-cslane") || !strcmp(name, "vk-prewarm")
+            || !strcmp(name, "vk-cswarm") || !strcmp(name, "vk-psopt") || !strcmp(name, "vk-psopre")) return 4;
+    if (!strcmp(name, "vk-pcache") || !strcmp(name, "nxlog")) return 5;
+    if (!strncmp(name, "vk-psoprep", 10)) return 6;
+    return 0;
+}
+// PEANUTS end
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
-    static cpu_set_t fast, mid; static int ready;
+    static cpu_set_t prime, big, game_pool, pso_pool, little, fast_all; static int ready;
     if (!ready) {
         int n = (int)sysconf(_SC_NPROCESSORS_CONF); if (n > CPU_SETSIZE) n = CPU_SETSIZE;
-        long top = 0;
-        for (int c = 0; c < n; c++) { long k = cpu_max_khz(c); if (k > top) top = k; }
+        long khz[CPU_SETSIZE] = {0}, uniq[16] = {0}, top = 0; int nu = 0;
+        for (int c = 0; c < n; c++) {
+            khz[c] = cpu_max_khz(c);
+            if (khz[c] > top) top = khz[c];
+            if (khz[c] > 0) {
+                int seen = 0;
+                for (int i = 0; i < nu; i++) if (uniq[i] == khz[c]) { seen = 1; break; }
+                if (!seen && nu < 16) uniq[nu++] = khz[c];
+            }
+        }
         if (!top) return -1;   // no cpufreq: leave the scheduler alone
-        // Fast: the cores at the top clock. Middle: the others at 75 % of it or more (a mid cluster: 2.8 of 3.19 GHz on a Snapdragon 8 Gen 2, 3.53 of 4.32 on an
-        // 8 Elite), never the small cores (1.8 of 2.8 on an older big.LITTLE). Without a middle group the encoder and the game share the fast cores
-        CPU_ZERO(&fast); CPU_ZERO(&mid);
-        for (int c = 0; c < n; c++) { long k = cpu_max_khz(c); if (k == top) CPU_SET(c, &fast); else if (k * 4 >= top * 3) CPU_SET(c, &mid); }
-        if (!CPU_COUNT(&mid)) mid = fast;
+        // Sort distinct frequencies descending: uniq[0] > uniq[1] > ...
+        for (int i = 0; i < nu; i++)
+            for (int j = i + 1; j < nu; j++)
+                if (uniq[j] > uniq[i]) { long t = uniq[i]; uniq[i] = uniq[j]; uniq[j] = t; }
+        // PEANUTS begin: build frequency-driven cluster masks (1+3+2+2 -> 1 prime, 3 big, 2 mid/pso, 2 little)
+        int has_split_mid = nu >= 3 && uniq[2] * 4 >= top * 3;
+        CPU_ZERO(&prime); CPU_ZERO(&big); CPU_ZERO(&game_pool); CPU_ZERO(&pso_pool); CPU_ZERO(&little); CPU_ZERO(&fast_all);
+        for (int c = 0; c < n; c++) {
+            long k = khz[c]; if (k <= 0) continue;
+            if (k * 4 >= top * 3) CPU_SET(c, &fast_all);
+            if (k == uniq[0]) {
+                CPU_SET(c, &prime);
+            } else if (k * 4 >= top * 3) {
+                CPU_SET(c, &game_pool);
+                if (has_split_mid) {
+                    if (k == uniq[1]) CPU_SET(c, &big);
+                    else CPU_SET(c, &pso_pool);
+                } else {
+                    CPU_SET(c, &big);
+                }
+            } else {
+                CPU_SET(c, &little);
+            }
+        }
+        if (!CPU_COUNT(&game_pool)) game_pool = prime;
+        if (!CPU_COUNT(&big)) big = game_pool;
+        if (!CPU_COUNT(&pso_pool)) {
+            if (CPU_COUNT(&little)) pso_pool = little;
+            else pso_pool = game_pool;
+        }
+        if (!CPU_COUNT(&little)) little = pso_pool;
+        if (!CPU_COUNT(&fast_all)) fast_all = prime;
         ready = 1;
-        fprintf(stderr, "[nxlaunch] thread placement: the replay thread on %d core(s) at %ld MHz, the encoder and the game on %d%s\n",
-                CPU_COUNT(&fast), top / 1000, CPU_COUNT(&mid), CPU_EQUAL(&mid, &fast) ? " (the same: no middle cluster)" : "");
+        fprintf(stderr, "[nxlaunch] thread placement (%d clock tiers): prime=%d (%ld MHz, vk-replay), big=%d (vk-enc/present), game=%d (guest/upload), pso=%d (bg shaders), little=%d (cache/log)\n",
+                nu, CPU_COUNT(&prime), top / 1000, CPU_COUNT(&big), CPU_COUNT(&game_pool), CPU_COUNT(&pso_pool), CPU_COUNT(&little));
+        // PEANUTS end
     }
     DIR *d = opendir("/proc/self/task"); if (!d) return 0;
     int placed = 0; struct dirent *e;
@@ -592,11 +645,12 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
         FILE *f = fopen(path, "r"); if (!f) continue;
         if (!fgets(name, sizeof name, f)) name[0] = 0; fclose(f);
         name[strcspn(name, "\n")] = 0;
-        int g = !strcmp(name, "vk-replay") ? 1 : !strcmp(name, "vk-enc") || !strncmp(name, "0x", 2) ? 2 : 0;
+        int g = pin_group(name);
         if (!g) continue;   // not a placed thread; looked at again next time (a thread may be renamed after it starts)
         // Checked every call, not once: the replay thread starts under the name of the game thread that made it, and Android resets every thread to all cores
         // when it moves the app between foreground and background
-        const cpu_set_t *to = g == 1 ? &fast : &mid; cpu_set_t cur;
+        const cpu_set_t *to = g == 1 ? &prime : g == 2 ? &big : g == 3 ? &game_pool : g == 4 ? &pso_pool : g == 5 ? &little : &fast_all;
+        cpu_set_t cur;
         if (!sched_getaffinity(tid, sizeof cur, &cur) && CPU_EQUAL(&cur, to)) continue;
         if (!sched_setaffinity(tid, sizeof *to, to)) placed++;   // fails while a core is parked (core control at low load): the next call places it
     }
@@ -619,7 +673,7 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_unpinThreads(JNIEnv *env
         FILE *f = fopen(path, "r"); if (!f) continue;
         if (!fgets(name, sizeof name, f)) name[0] = 0; fclose(f);
         name[strcspn(name, "\n")] = 0;
-        if (strcmp(name, "vk-replay") && strcmp(name, "vk-enc") && strncmp(name, "0x", 2)) continue;
+        if (!pin_group(name)) continue;
         if (!sched_setaffinity(tid, sizeof all, &all)) freed++;   // the kernel keeps them to the cpuset's cores
     }
     closedir(d);

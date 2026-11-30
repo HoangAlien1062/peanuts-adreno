@@ -31,15 +31,16 @@ class Workers(unittest.TestCase):
     def workers(self, cores, *khz): return int(self.java('-', cores, *khz)['workers'])
 
     def test_big_and_mid_cores(self):
-        self.assertEqual(self.workers(8, 3532800, 3532800, 3532800, 3532800, 3532800, 3532800, 4473600, 4473600), 4)   # 6 + 2, no little core (8 Elite): at most 4
-        self.assertEqual(self.workers(8, 2016000, 2016000, 2016000, 2803200, 2803200, 2803200, 2803200, 3302400), 4)   # 3 little, 4 mid, 1 big: at most 4
+        self.assertEqual(self.workers(8, 3532800, 3532800, 3532800, 3532800, 3532800, 3532800, 4473600, 4473600), 6)   # 6 + 2, no little core (8 Elite): at most 6
+        self.assertEqual(self.workers(8, 2265600, 2265600, 2956800, 2956800, 3148800, 3148800, 3148800, 3302400), 6)   # 2 little, 2 mid, 3 big, 1 prime (8 Gen 3): 6 fast cores
+        self.assertEqual(self.workers(8, 2016000, 2016000, 2016000, 2803200, 2803200, 2803200, 2803200, 3302400), 5)   # 3 little, 4 mid, 1 big: 5 fast cores
         self.assertEqual(self.workers(8, 2000000, 2000000, 2000000, 2000000, 2400000, 2400000, 2400000, 2900000), 4)   # 4 little (0.69), 3 mid (0.83), 1 big
         self.assertEqual(self.workers(8, 1800000, 1800000, 1800000, 1800000, 2000000, 2000000, 2000000, 2900000), 1)   # (2.0 / 2.9 = 0.69: little too)
         self.assertEqual(self.workers(4, 1000000, 1000000, 1000000, 2000000), 1)
 
     def test_without_clusters(self):
-        self.assertEqual(self.workers(8, *[2000000] * 8), 4)   # one clock: every core, at most 4
-        self.assertEqual(self.workers(8, *[0] * 8), 4)   # unknown: cores less two, at most 4
+        self.assertEqual(self.workers(8, *[2000000] * 8), 6)   # one clock: every core, at most 6
+        self.assertEqual(self.workers(8, *[0] * 8), 6)   # unknown: cores less two, at most 6
         self.assertEqual(self.workers(3, 0, 0, 0), 1)
         self.assertEqual(self.workers(2, 1, 1), 2)
 

@@ -39,6 +39,8 @@ public final class HudSettings {
 
     /** The preset the row names before the player picked one: every item is on until then (Prefs.overlayItem and Hud.item default to true), which is Full */
     static final String DEFAULT_PRESET = "full";
+    static final String FPS_ONLY_PRESET = "fps_only";
+    static final String[] FPS_ONLY = {"fps"};
     static final String[] MINIMAL = {"fps", "graph"};
     static final String[] NORMAL = {"fps", "graph", "throttle", "soc", "battery", "driver", "tag"};
 
@@ -53,6 +55,7 @@ public final class HudSettings {
     /** The pill's items for a preset (null: "custom", the item switches) */
     static Set<String> pillItems(String preset) {
         switch (preset) {
+            case "fps_only": return new HashSet<>(Arrays.asList(FPS_ONLY));
             case "minimal": return new HashSet<>(Arrays.asList(PILL_MINIMAL));
             case "normal": return new HashSet<>(Arrays.asList(PILL_NORMAL));
             case "full": return new HashSet<>(Arrays.asList(PILL_FULL));
@@ -63,6 +66,7 @@ public final class HudSettings {
     /** The items a preset turns on (null: "custom", change nothing; every item for "full") */
     static Set<String> items(String preset) {
         switch (preset) {
+            case "fps_only": return new HashSet<>(Arrays.asList(FPS_ONLY));
             case "minimal": return new HashSet<>(Arrays.asList(MINIMAL));
             case "normal": return new HashSet<>(Arrays.asList(NORMAL));
             case "full": { Set<String> all = new HashSet<>(); for (String[] l : LABELS) all.add(l[0]); return all; }
@@ -76,17 +80,17 @@ public final class HudSettings {
     public static void rows(Context c, LinearLayout box) {
         SharedPreferences p = prefs(c);
         final Runnable[] sync = new Runnable[1];
-        choice(c, box, "Preset", new String[] {"Minimal", "Normal", "Full", "Custom"}, new String[] {"minimal", "normal", "full", "custom"}, () -> Hud.preset(p),
-                v -> { p.edit().putString(Hud.PRESET, v).apply(); apply(p, box, v, "pill".equals(Hud.style(p))); sync[0].run(); });
+        choice(c, box, "Preset", new String[] {"FPS only", "Minimal", "Normal", "Full", "Custom"}, new String[] {"fps_only", "minimal", "normal", "full", "custom"}, () -> Hud.preset(p),
+                v -> { p.edit().putString(Hud.PRESET, v).commit(); apply(p, box, v, "pill".equals(Hud.style(p))); sync[0].run(); });
         choice(c, box, "Style", new String[] {"Pill", "Table", "Classic"}, new String[] {"pill", "table", "classic"}, () -> Hud.style(p),
                 v -> { p.edit().putString(Hud.STYLE, v).apply(); syncTag(c, p, box); });
         choice(c, box, "Position", new String[] {"Top center", "Top right", "Top left", "Bottom center", "Bottom right", "Bottom left"},
                 new String[] {"tc", "tr", "tl", "bc", "br", "bl"}, () -> Hud.corner(p),
-                v -> p.edit().putString(Hud.CORNER, v).apply());
+                v -> p.edit().putString(Hud.CORNER, v).commit());
         choice(c, box, "Size", new String[] {"75%", "100%", "125%", "150%", "200%"}, new String[] {"75", "100", "125", "150", "200"}, () -> String.valueOf(p.getInt(Hud.SCALE, 100)),
-                v -> p.edit().putInt(Hud.SCALE, Integer.parseInt(v)).apply());
+                v -> p.edit().putInt(Hud.SCALE, Integer.parseInt(v)).commit());
         choice(c, box, "With bottom stats", new String[] {"Hide", "Show"}, new String[] {"hide", "show"}, () -> p.getBoolean(Hud.HIDE_FOR_STATS, true) ? "hide" : "show",
-                v -> p.edit().putBoolean(Hud.HIDE_FOR_STATS, v.equals("hide")).apply());
+                v -> p.edit().putBoolean(Hud.HIDE_FOR_STATS, v.equals("hide")).commit());
         // the item switches stay in the box (their listeners write the preferences) but are shown only for Custom
         sync[0] = () -> {
             boolean custom = "custom".equals(Hud.preset(p));

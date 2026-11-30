@@ -3335,3 +3335,25 @@ view (Settings › Developer) shows the testers' toasts and the in-game menu's t
 | `android/app/src/main/java/dev/nxnative/android/MainActivity.java` | 1 | the ignored adb command's toast with Developer view only | `// PEANUTS:` |
 | `android/app/src/main/java/dev/nxnative/android/SidePanel.java` | 4 | the two "DM_CTL is off" notes, the cap line and the frame generation state (`DevView.panel`, `DevView.frameGen`) | `// PEANUTS:` |
 | `android/app/src/main/java/dev/nxnative/android/Lsfg.java` | 2 | "Not in this build" and the mode line through `DevView.panel` | `// PEANUTS:` / `/* PEANUTS */` |
+
+### Per-button controls editor, compact FPS-only overlay, and 1+3+2+2 CPU / Vulkan tuning (2026-11-30)
+
+General improvements for all titles (no per-game hardcoding) targeting multi-cluster 1+3+2+2 SoCs (e.g. Snapdragon 8 Gen 3 / Adreno 750) while scaling cleanly to all other Android devices:
+
+- **Per-button on-screen controls editor** (`dev.peanuts.controls.ControlLayout`, `dev.peanuts.controls.ControlsEditorBar`): individual drag/pinch positioning, per-button size (`50%–200%`), per-button opacity (`10%–100%` or global inherit), per-button show/hide with matching C hitbox removal (`r = 0`), snapshot Cancel, Save, Reset one/all, and direct in-game shortcut from `GameMenu`.
+- **Compact FPS-only overlay**: `"fps_only"` preset in `HudSettings` / `Hud` rendering only the bold FPS counter with build tag hidden and `Overlay.tick()` skipping sysfs/IPC reads.
+- **4-tier CPU cluster pinning & 6-core shader/PSO/upload scaling**: `nxlaunch.c` clusters by `cpuinfo_max_freq` (`prime`, `big`, `game_pool`, `pso_pool`, `fast_all`, `little`); `CpuCores` / `BuildMemory` / `PackService` scale up to 6 fast-core workers on devices with ample RAM without modifying `vk_android_build.py` (`DMSH_VK_CHAIN` unchanged); `vka_perf.c` `vka_fast_cores()`, `vka_pso.c` (up to 6 pre-entry prep/prewarm workers; `DM_VK_PSO_SLOTS=1` on Turnip preserved), `vka_enc.c` (2048 B batch, 120 µs spin), `vka_tex.c` (`DM_VK_UPLOAD_MT` 4 on 6+ fast cores), `peanuts_gpufloor.c` (6 ms cadence with cached env checks).
+
+| File | Hunks | Change | Marker |
+|---|---|---|---|
+| `android/app/src/main/java/dev/nxnative/android/TouchControls.java` | 4 | per-button `ControlLayout` + `ControlsEditorBar` integration, individual drag/pinch/opacity/visibility, hidden button `r = 0` to host | `// PEANUTS` / `PEANUTS begin`..`end` |
+| `dm/host/android/input_map.c` | 1 | `if (c->r <= 0.f) continue;` in `hit()` and guard in `drive()` so hidden buttons have no hitbox | `// PEANUTS:` |
+| `android/app/src/main/java/dev/nxnative/android/GameActivity.java` | 2 | attach `ControlsEditorBar`, `editControlsLayout()`, and Back cancels editor | `// PEANUTS:` / `/* PEANUTS */` |
+| `android/app/src/main/java/dev/nxnative/android/InGamePanel.java` | 1 | `Edit controls layout` shortcut row in `GameMenu` | `// PEANUTS:` |
+| `android/app/src/main/java/dev/nxnative/android/Overlay.java` | 1 | fast path for `Hud.fpsOnlyMode` skipping CPU/thermal/battery/memory reads | `// PEANUTS:` |
+| `android/app/src/main/cpp/nxlaunch.c` | 1 | 4-tier frequency-cluster `pinThreads()` / `unpinThreads()` via shared `pin_group()` | `// PEANUTS:` / `PEANUTS begin`..`end` |
+| `android/app/src/main/java/dev/nxnative/android/Prefs.java` | 1 | `pin_threads` default on for multi-cluster thread isolation | `// PEANUTS` |
+| `android/app/src/ondevice/java/dev/nxnative/android/CpuCores.java` | 1 | `MAX_WORKERS = 6` (capped further by `BuildMemory`) | `// PEANUTS:` |
+| `android/app/src/ondevice/java/dev/nxnative/android/PackService.java` | 1 | raise `DMSH_VK_XLATE_J` clamp from `4` to `6` | `// PEANUTS:` |
+| `dm/gfx/vk_android/vka.h`, `vka_perf.c`, `vka_pso.c`, `vka_enc.c`, `vka_tex.c` | 1+1+3+3+1 | `vka_fast_cores()`, 6-worker pre-entry PSO prep/prewarm, 2048 B / 120 µs encoder defaults, 4-thread texture deswizzle on 6+ fast cores | `// PEANUTS:` / `PEANUTS begin`..`end` |
+| `android/app/build.gradle` | 2 | `-PnxNativeRelease=true` builds CMake targets with `-DCMAKE_BUILD_TYPE=Release` and strips symbols even during `assembleDebug` (used by `.github/workflows/build-apk.yml`) | `// PEANUTS:` |

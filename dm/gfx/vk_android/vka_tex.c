@@ -2347,7 +2347,7 @@ static void *up_main(void *a) {
 }
 // 1 = done in parallel (fail: a piece could not be deswizzled); 0 = not here (the caller does it piece by piece)
 static int up_parallel(up_part *p, uint32_t n, int *fail) {
-    int want = VKA_ENV("DM_VK_UPLOAD_MT", 3); if (want <= 0 || n < 2) return 0;
+    int want = VKA_ENV("DM_VK_UPLOAD_MT", vka_fast_cores() >= 6 ? 4 : 3); if (want <= 0 || n < 2) return 0;   // PEANUTS: 4 helpers on 6+ fast-core SoCs
     if (want > 6) want = 6;
     if (pthread_mutex_trylock(&g_up_one)) return 0;
     while (UP.nth < want) { pthread_t th; if (pthread_create(&th, NULL, up_main, NULL)) break; pthread_detach(th); UP.nth++; }

@@ -83,6 +83,7 @@ public final class InGamePanel {
         if (qk != 0) quickRow.value(dev.peanuts.ui.QuickButton.name(qk), false);   // the player's own button for it
         backupRow = new GameMenu.Item("save-up", "Back up the save", false, () -> backup(a));
         rows.add(backupRow);
+        rows.add(new GameMenu.Item("controller", "Edit controls layout", false, () -> menu.close(() -> { if (a instanceof GameActivity) ((GameActivity) a).editControlsLayout(); })));   // PEANUTS: direct in-game layout editor shortcut
         rows.add(new GameMenu.Item("buttons", "Button mapping", true, () -> PadMapUi.forGame(a, game(a), () -> {})));   // applies at the next start, as its page says
         rows.add(new GameMenu.Item("log", "Share log", false, () -> menu.close(() -> shareLog(a, id, name))));
         GameMenu.Item stop = new GameMenu.Item("stop", "Stop the game", false, () -> {

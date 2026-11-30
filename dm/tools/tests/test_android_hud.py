@@ -129,6 +129,16 @@ class Wiring(unittest.TestCase):
             block = s[s.index(name + ' = {'):]
             self.assertLessEqual(set(re.findall(r'"(\w+)"', block[:block.index('}')])), labels | {'low'}, name)
 
+    def test_fps_only_preset(self):
+        s = (OV / 'HudSettings.java').read_text()
+        self.assertIn('FPS_ONLY_PRESET = "fps_only";', s)
+        self.assertIn('"FPS only"', s)
+        h = (OV / 'Hud.java').read_text()
+        self.assertIn('public static boolean fpsOnlyMode(Context c)', h)
+        self.assertIn('public static CharSequence fpsOnlyBlock(Context c, float[] rate, boolean fresh)', h)
+        o = (NX / 'Overlay.java').read_text()
+        self.assertIn('Hud.fpsOnlyMode(ctx)', o)
+
     def test_peanuts_md(self):
         t = (REPO / 'PEANUTS.md').read_text()
         for w in ('Hud.extra', 'Hud.table', 'HudSettings.rows', 'Hud.driver', 'SidePanel.java', 'Bridge.frameTimes', 'peanuts_ovl_block', 'peanuts_graph.c', 'peanuts_ovl_corner'):

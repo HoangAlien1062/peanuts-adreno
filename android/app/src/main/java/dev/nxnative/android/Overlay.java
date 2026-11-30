@@ -203,6 +203,10 @@ final class Overlay {
     /** The text for the top-right view, or null when no item there is on */
     CharSequence tick() {
         ticks++;
+        if (dev.peanuts.overlay.Hud.fpsOnlyMode(ctx)) {   // PEANUTS: compact FPS-only preset skips sysfs/IPC reads
+            boolean fresh = Native.fps(rate);
+            return dev.peanuts.overlay.Hud.fpsOnlyBlock(ctx, rate, fresh);   // PEANUTS
+        }
         boolean fps = Prefs.overlayItem(ctx, "fps"), dot = Prefs.overlayItem(ctx, "throttle"), gpu = Prefs.overlayItem(ctx, "gpu"),
                 cpu = Prefs.overlayItem(ctx, "cpu"), bat = Prefs.overlayItem(ctx, "battery"), mem = Prefs.overlayItem(ctx, "memory");
         boolean soc = Prefs.overlayItem(ctx, "soc");   // PEANUTS: SoC temperature (SocTemp)

@@ -57,6 +57,8 @@ def peanutsVersion = providers.gradleProperty('nxVersion').getOrElse(peanutsVers
 def nxPeanutsId = nxApp == 'peanuts' ? "peanuts-native-${peanutsVersion}" + (nxRelease ? '' : '-dev') : ''
 // Lossless Scaling frame generation (GPL-3.0-or-later, dm/gfx/vk_android/lsfg): in by default, which makes the APK GPL-3.0-or-later; -PnxLsfg=false builds without it (the packer's libdmsh_xlate.so is GPL-3.0-or-later too: android/NOTICE.md)
 def nxLsfg = providers.gradleProperty('nxLsfg').getOrElse('true') != 'false'
+// PEANUTS: -PnxNativeRelease=true builds native CMake targets in Release mode and strips symbols even during assembleDebug (debug-signed APK with full native performance)
+def nxNativeRelease = providers.gradleProperty('nxNativeRelease').getOrElse('false') == 'true'
 // Preparing the game on the phone (android/ONDEVICE.md): "+ Add game" on a dump without a usable pack offers Prepare, which runs PackService (a foreground service
 // in :pack) with the embedded packer: CPython 3.14 with the repository's tools, the translator (libdmsh_xlate.so) and SPIRV-Tools (libSPIRV-Tools-shared.so). Part of
 // every APK (test and play). -PnxPackStage=<android/ondevice/build.sh work dir>/stage (or NX_PACK_STAGE) names the native side's stage; -PnxPackEngine=fake builds a
@@ -398,7 +400,14 @@ android {
         if (nxLive || nxRelease) live { storeFile file(signStore); storePassword signPass; keyAlias signAlias; keyPassword signPass }   // PEANUTS: nxRelease too
     }
     buildTypes {
-        debug { jniDebuggable true }
+        debug {
+            jniDebuggable !nxNativeRelease   // PEANUTS: strip native .so when -PnxNativeRelease=true
+            if (nxNativeRelease) {           // PEANUTS: build native C/C++ libraries in Release mode even for assembleDebug
+                externalNativeBuild {
+                    cmake { arguments '-DCMAKE_BUILD_TYPE=Release' }
+                }
+            }
+        }
         release {
             minifyEnabled false
             debuggable !(nxLive || nxRelease)       // bring-up builds: run-as and the app's files stay reachable over adb; the release is not debuggable (PEANUTS: nxRelease too)

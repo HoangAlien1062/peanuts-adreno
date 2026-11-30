@@ -59,7 +59,33 @@ public final class Hud {
      */
     public static boolean tagOn(Context c) {
         SharedPreferences p = prefs(c);
+        if (HudSettings.FPS_ONLY_PRESET.equals(preset(p))) return false;
         return p.contains("overlay_tag") ? p.getBoolean("overlay_tag", true) : !"pill".equals(style(p));
+    }
+
+    /** True when the compact FPS-only preset is active (Overlay.tick skips CPU/thermal/battery/memory reads). */
+    public static boolean fpsOnlyMode(Context c) {
+        return HudSettings.FPS_ONLY_PRESET.equals(preset(prefs(c)));
+    }
+
+    /** Renders the minimal single-value FPS counter directly for Overlay.tick's fast path. */
+    public static CharSequence fpsOnlyBlock(Context c, float[] rate, boolean fresh) {
+        SharedPreferences p = prefs(c);
+        sendCorner(p);
+        graphOff();
+        int scale = p.getInt(SCALE, 100);
+        return scaled(fpsOnly(rate, fresh), Math.round(scale * 1.25f));
+    }
+
+    private static CharSequence fpsOnly(float[] rate, boolean fresh) {
+        String v = !fresh ? "--" : rate[3] == 1 || rate[3] == 2
+                ? String.format(Locale.ROOT, "%.0f→%.0f", rate[0], rate[1])
+                : String.format(Locale.ROOT, "%.0f", rate[0]);
+        SpannableStringBuilder s = new SpannableStringBuilder();
+        put(s, v, WHITE, 1f, true);
+        put(s, "FPS", GREY, 0.85f, false);
+        s.setSpan(new TypefaceSpan("monospace"), 0, s.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE);
+        return s;
     }
 
     /** The style: "table" until the player picked one */
@@ -97,6 +123,7 @@ public final class Hud {
         SharedPreferences p = prefs(c);
         sendCorner(p);
         int scale = p.getInt(SCALE, 100);
+        if (HudSettings.FPS_ONLY_PRESET.equals(preset(p))) { graphOff(); return scaled(fpsOnly(rate, fresh), Math.round(scale * 1.25f)); }
         String style = style(p);
         if ("classic".equals(style)) { graphOff(); return scaled(classic, scale); }
         if ("pill".equals(style)) return fit(c, pill(c, p, rate, fresh, level, batTemp, batLevel, charging, memTotal, memAvail, memLow), Math.round(scale * PILL_BASE));
@@ -245,7 +272,7 @@ public final class Hud {
      */
     public static int[] margins(android.view.View view, int h, int l, int t, int r) {
         SharedPreferences p = prefs(view.getContext());
-        boolean pill = "pill".equals(style(p));
+        boolean pill = "pill".equals(style(p)) && !HudSettings.FPS_ONLY_PRESET.equals(preset(p));
         float dp = view.getResources().getDisplayMetrics().density;
         if (pill) fitTo(view, view.getMeasuredWidth());
         if (pill && !(view.getBackground() instanceof PillBg)) view.setBackground(new PillBg());

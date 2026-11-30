@@ -69,7 +69,7 @@ static int setup(void) {
     r = ioc(g_fd, PN_KGSL_SETPROPERTY, &sp);
     if (r) { PLOG("GPU clock floor beat: the constraint was refused (%d): off", r); goto fail; }
     PLOG("GPU clock floor beat: kernel context %u with KGSL_CONTEXT_PWR_CONSTRAINT, highest clock; one CP_NOP per replayed submission, at most every %d ms (PN_GPU_FLOOR_BEAT=0: off)",
-         g_ctx, env_int("PN_GPU_FLOOR_BEAT_MS", 8));
+         g_ctx, env_int("PN_GPU_FLOOR_BEAT_MS", 6));
     return 1;
 fail:
     close(g_fd); g_fd = -1;   // (closing the descriptor destroys its context and frees its memory)
@@ -78,9 +78,18 @@ fail:
 
 // vka_dev.c vka_gpu_floor, at each replayed submission's start, on kernels that take only the "highest" constraint: pct is DM_VK_GPU_FLOOR's level (0: no floor)
 void peanuts_gpu_floor_beat(int pct) {
-    if (pct <= 0 || g_state < 0 || !env_int("PN_GPU_FLOOR_BEAT", 1)) return;   // (live through DM_CTL "env": the floor lapses within the kernel's interval)
+    if (pct <= 0 || g_state < 0) return;
+    static int cfg_on = 1, cfg_ms = 6; static uint64_t cfg_at;
     uint64_t now = mono_ns();
-    if (g_state && now - g_last_ns < (uint64_t)env_int("PN_GPU_FLOOR_BEAT_MS", 8) * 1000000ull) return;
+    // Refresh live env switches at most every 250 ms instead of calling getenv/atoi on every submission
+    if (!cfg_at || now - cfg_at >= 250000000ull) {
+        cfg_on = env_int("PN_GPU_FLOOR_BEAT", 1);
+        int ms = env_int("PN_GPU_FLOOR_BEAT_MS", 6);
+        cfg_ms = ms < 1 ? 1 : ms > 60 ? 60 : ms;
+        cfg_at = now;
+    }
+    if (!cfg_on) return;
+    if (g_state && now - g_last_ns < (uint64_t)cfg_ms * 1000000ull) return;
     pthread_mutex_lock(&g_mu);
     if (!g_state) g_state = setup();
     if (g_state > 0) {

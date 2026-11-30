@@ -162,7 +162,9 @@ static float dist(const nxin_touch *t, const nxhost_touch_control *c, float x, f
 static int hit(const nxin_touch *t, float x, float y) {
     int best = -1; float bd = 0;
     for (int i = 0; i < t->n; i++) {
-        const nxhost_touch_control *c = &t->c[i]; float dx, dy, d = dist(t, c, x, y, &dx, &dy);
+        const nxhost_touch_control *c = &t->c[i];
+        if (c->r <= 0.f) continue;   // PEANUTS: hidden per-button control has no hitbox
+        float dx, dy, d = dist(t, c, x, y, &dx, &dy);
         float grab = c->kind == NXT_STICK ? STICK_GRAB : c->kind == NXT_DPAD ? DPAD_GRAB : 1;
         if (d <= c->r * grab && (best < 0 || d / c->r < bd)) { best = i; bd = d / c->r; }
     }
@@ -176,7 +178,9 @@ static uint64_t dpad_dir(float dx, float dy, float r) {   // 8 directions, a cen
     return b;
 }
 static void drive(nxin_touch *t, nxin_pointer *p) {   // a pointer on a control: what it presses or how far it tilts
-    nxhost_touch_control *c = &t->c[p->ctl]; float dx, dy; dist(t, c, p->x, p->y, &dx, &dy);
+    nxhost_touch_control *c = &t->c[p->ctl];
+    if (c->r <= 0.f) return;   // PEANUTS: hidden control
+    float dx, dy; dist(t, c, p->x, p->y, &dx, &dy);
     if (c->kind == NXT_BUTTON) t->pressed[p->ctl] = c->buttons;
     else if (c->kind == NXT_DPAD) t->pressed[p->ctl] = dpad_dir(dx, dy, c->r);
     else {

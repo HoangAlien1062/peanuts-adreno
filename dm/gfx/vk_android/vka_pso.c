@@ -171,7 +171,7 @@ static void pcl_open(void); static void pcl_save(int force); static void pp_prep
 static int g_pw_startup;
 static _Atomic int g_pw_start_total = -1;   // -1 before the startup phase is decided
 static _Atomic uint32_t g_pw_processed;
-static pthread_t g_pw_workers[4];
+static pthread_t g_pw_workers[6];   // PEANUTS: up to 6 prewarm threads on 6+ fast-core SoCs
 static int g_pw_threads;
 static _Atomic int g_pp_skip;   // PEANUTS: Play anyway (nxhost_prewarm_skip): the startup prewarm and the preparing step stop where they are
 static _Atomic int g_pw_running;   // PEANUTS: prewarm threads not yet returned (pp_prepare waits for them before it drops the shader modules)
@@ -1306,10 +1306,11 @@ static void *pw_main(void *a) {
 // took MemAvailable from 3.3 GB to 1.1-1.6 GB in Fire Emblem Fortune's Weave's opening (321 made without it); the low-memory killer then ended the game in the class showcase. DM_VK_PREWARM=<n> wins
 // PEANUTS: prepare one ordered list, then either detach or join its workers.
 static void pw_start(int wait) {
-    int nt = VKA_ENV("DM_VK_PREWARM", V.qcom_old ? 0 : 4);
+    int def_nt = wait && vka_fast_cores() >= 6 && mem_avail_mb() >= 3072 ? 6 : 4;   // PEANUTS: use up to 6 fast cores during pre-entry prewarm when RAM is ample
+    int nt = VKA_ENV("DM_VK_PREWARM", V.qcom_old ? 0 : def_nt);
     uint32_t max = (uint32_t)VKA_ENV("DM_VK_PREWARM_MAX", 8192);
     if (nt <= 0 || !g_pw_load_n || !max) { if (g_pw_load_n) VLOG("prewarm: off (%s): %u keys not made ahead", getenv("DM_VK_PREWARM") ? "DM_VK_PREWARM=0" : "default on Qualcomm's driver before 512.800; DM_VK_PREWARM=4 on", g_pw_load_n); return; }
-    if (nt > 4) nt = 4;
+    if (nt > 6) nt = 6;   // PEANUTS: matches g_pw_workers[6]
     g_pw_limit = max < g_pw_load_n ? max : g_pw_load_n;
     g_pw_offsets = malloc(g_pw_limit * sizeof *g_pw_offsets);
     if (!g_pw_offsets) return;
@@ -1765,7 +1766,8 @@ static void pp_prepare(void) {
     g_pp_base_pairs = atomic_load(&g_pairs_done); g_pp_base_learn = atomic_load(&g_learn_done);
     g_pp_total = (uint32_t)(g_npairs - g_pp_base_pairs) + (uint32_t)(g_nlearn - g_pp_base_learn);
     if (!g_pp_total) return;
-    int nt = VKA_ENV("DM_VK_PSO_PREP_THREADS", 4); nt = nt < 1 ? 1 : nt > PP_MAXT ? PP_MAXT : nt;
+    int def_nt = vka_fast_cores() >= 6 && mem_avail_mb() >= 3072 ? 6 : 4;   // PEANUTS: scale pre-entry GPL prep across 6 fast cores (e.g. 1+3+2+2)
+    int nt = VKA_ENV("DM_VK_PSO_PREP_THREADS", def_nt); nt = nt < 1 ? 1 : nt > PP_MAXT ? PP_MAXT : nt;
     uint64_t t0 = now_ns(), last = t0;
     VLOG("preparing shaders: the shader parts of %u programs (%u of the profile, %u set by the game in earlier runs) on %d threads, before the game starts", g_pp_total,
          (unsigned)(g_npairs - g_pp_base_pairs), (unsigned)(g_nlearn - g_pp_base_learn), nt);
