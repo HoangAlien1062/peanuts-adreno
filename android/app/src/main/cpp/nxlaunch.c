@@ -580,7 +580,7 @@ static _Atomic int g_thermal_profile;   // 0 = Sustained / Balanced (default), 1
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_thermalProfileSet(JNIEnv *env, jclass cls, jint mode) {
     (void)env; (void)cls;
     int m = mode == 1 ? 1 : 0;
-    __atomic_store_n(&g_thermal_profile, m, __ATOMIC_RELAXED);
+    atomic_store_explicit(&g_thermal_profile, m, memory_order_relaxed);
     setenv("PN_THERMAL_PROFILE", m ? "max" : "balanced", 1);
     if (!m) setenv("DM_THERMAL_CAP", "1", 0);   // keep user's explicit DM_THERMAL_CAP=0 if set, else enable thermal guard in balanced mode
     fprintf(stderr, "[nxlaunch] thermal profile: %s\n", m ? "max performance (dedicated Prime X4, aggressive clocks)" : "sustained / balanced (Prime+Big A720 spread, 16.67 ms pacing, dynamic GPU floor)");
@@ -656,7 +656,7 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
                 nu, CPU_COUNT(&prime), top / 1000, CPU_COUNT(&big), CPU_COUNT(&prime_big), CPU_COUNT(&game_pool), CPU_COUNT(&pso_pool), CPU_COUNT(&pso_bal), CPU_COUNT(&little));
         // PEANUTS end
     }
-    int max_mode = __atomic_load_n(&g_thermal_profile, __ATOMIC_RELAXED) == 1;
+    int max_mode = atomic_load_explicit(&g_thermal_profile, memory_order_relaxed) == 1;
     DIR *d = opendir("/proc/self/task"); if (!d) return 0;
     int placed = 0; struct dirent *e;
     while ((e = readdir(d))) {
