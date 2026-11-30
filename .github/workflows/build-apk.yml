@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -82,14 +82,14 @@ jobs:
 
       - name: Cache on-device packer stage
         id: cache-stage
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.ONDEVICE_WORK }}/stage
           key: ondevice-stage-v1-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ hashFiles('peanuts/scripts/ondevice-stage.sh', 'android/ondevice/**', 'dm/peanuts/pack_worker/**', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/gfx/tools/dmsh_xlate/**', 'dm/gfx/tools/xlate_tree.py', 'dm/gfx/tools/cra_unscramble.c', 'dm/third_party/zstd-zbic/**', 'dm/third_party/ryujinx/src/**/*.cs', 'dm/third_party/ryujinx/src/**/*.csproj') }}
 
       - name: Cache NuGet packages (.NET NativeAOT)
         if: steps.cache-stage.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.nuget/packages
           key: nuget-v1-${{ runner.os }}-${{ hashFiles('dm/gfx/tools/dmsh_xlate_android/*.csproj', 'dm/third_party/ryujinx/src/**/*.csproj') }}
@@ -97,7 +97,7 @@ jobs:
             nuget-v1-${{ runner.os }}-
 
       - name: Cache Gradle caches and wrapper
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.gradle/caches
@@ -129,11 +129,11 @@ jobs:
         run: |
           echo "=== CMake build type check ==="
           grep -R "CMAKE_BUILD_TYPE:" android/app/.cxx || true
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK"
-          echo "=== APK size ==="
-          ls -lh "$APK"
-          echo "=== Packaged arm64-v8a libraries ==="
+          echo "=== Built debug APK outputs ==="
+          ls -lh android/app/build/outputs/apk/debug/
+          APK="$(find android/app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          test -n "$APK" && test -f "$APK"
+          echo "=== Packaged arm64-v8a libraries ($APK) ==="
           unzip -l "$APK" | grep -E "lib/arm64-v8a/|assets/pack/|assets/fonts/nintendo_ext\.ttf"
           SHORT_SHA="$(git rev-parse --short=8 HEAD 2>/dev/null || echo 'local')"
           mkdir -p "$RUNNER_TEMP/apk"
